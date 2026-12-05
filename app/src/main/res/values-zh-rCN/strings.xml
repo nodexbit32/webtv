@@ -506,6 +506,9 @@ WebHomeTV 是播放器壳子，不内置内容源，请使用合法配置。</st
     <!-- Danmaku -->
     <string name="danmaku_load">弹幕加载</string>
     <string name="danmaku_api">搜索接口</string>
+    <string name="danmaku_api_missing">尚未配置弹幕搜索接口。\n\n弹幕内容不由本应用生成，需要一个按「片名 + 集数」返回片单的搜索接口（返回 [{name,url}]）。多数配置会在 danmaku 字段里提供；也可以在这里手动填写。</string>
+    <string name="danmaku_api_configure">填写接口</string>
+    <string name="danmaku_api_saved">已保存，现在可以搜索弹幕了</string>
     <string name="danmaku_auto_load">自动搜索</string>
     <string name="danmaku_spider_first">爬虫优先</string>
 
@@ -599,7 +602,7 @@ WebHomeTV 是播放器壳子，不内置内容源，请使用合法配置。</st
 
     <!-- Hint -->
     <string name="copied">已复制</string>
-    <string name="debug_log_dialog_message">调试日志服务已启动。\n\n局域网地址：\n%1$s\n\n本机地址：\n%2$s\n\n电视端没有浏览器也没关系，请在同一局域网的电脑或手机浏览器中打开局域网地址。</string>
+    <string name="debug_log_dialog_message">调试日志服务已启动。\n\n局域网地址：\n%1$s\n\n本机地址：\n%2$s\n\n电视端没有浏览器也没关系，请在同一局域网的电脑或手机浏览器中打开局域网地址。\n\n地址中含临时 Token，请勿公开分享。</string>
     <string name="debug_log_open_browser">打开浏览器</string>
     <string name="debug_log_copy_url">复制地址</string>
     <string name="debug_log_no_browser">未找到可打开网页的应用，请使用局域网地址访问</string>

@@ -1,5 +1,56 @@
 # Changelog
 
+## 5.17.12 — 修复部分源首页空白：jar 的解析函数一个都没绑上
+
+- **根因一：兼容层把接口写成了类**。`com.github.catvod.js.Function` 在构造时把 `pdfh / pdfa / pd / pdfl` 注册到 JS 全局对象，方式是 `invoke-interface Lcom/fongmi/quickjs/JSObject;.setProperty(...)`。5.17.5 新增的兼容层把 `com.fongmi.quickjs.JSObject` 声明成了**类**，ART 对「对类发起接口调用」直接抛 `IncompatibleClassChangeError`，构造器在建好解析器之前就中断。现在按 jar 期望的形状改为**接口**，由 `WrapperJSObject` 委托给实际使用的 `com.whl.quickjs.wrapper` 对象（`Object[]` 仍转 `JSArray`）。
+- **根因二：发行版把兼容层的类名混淆掉了**。R8 会重命名「只有内部引用」的类，而 jar 按**字面类名**查找 `com.fongmi.quickjs.QuickJSContext / JSObject / JSCallFunction` 并按名调用 `getGlobalObject / setProperty / call`，重命名后一个都找不到：真机日志为 `NoClassDefFoundError: Failed resolution of: Lcom/fongmi/quickjs/QuickJSContext;`，随后 `'pdfh' is not defined`。debug 不混淆，所以只有发行版暴露——这也是 5.17.5 / 5.17.6 之后仍然空白的原因。已补 4 条 keep 规则。
+- **证据**：对报告者源里的 `spider.jar` 执行 `dexdump`，可见 4 次 `invoke-interface ...JSObject;.setProperty:(Ljava/lang/String;Lcom/fongmi/quickjs/JSCallFunction;)V` 与 1 次 `invoke-virtual ...QuickJSContext;.getGlobalObject()`；jar 内并未自带这两个类，形状完全由宿主决定。
+- **调试日志页「Unauthorized」是本应用的 401，不是源站报错**：`/debug/` 属敏感路径，必须携带 token，而弹窗给出的地址与页面内链接都不带 token，在电脑浏览器打开只会得到一页 `Unauthorized`（#16 的复测截图正是如此，等于拿不到任何日志）。现在弹窗地址、页面内的刷新 / 下载 / 清空 / 开关、以及 1.5 秒轮询都带上 token，`enable/disable/clear` 的重定向同样保留。地址中含临时 token，请勿公开分享。
+- 首页返回空时新增一行显式日志：`home empty response key=… msg=… len=…`，下次复测能直接区分「源没返回内容」与「源抛异常」。
+- 真机验证（OnePlus PKC110 / Android 17，覆盖安装发行包）：导入 `https://qist.wyfc.qzz.io/jsm.json` 后，修复前首页空白、日志停在 `pdfh is not defined`；修复后首页正常显示豆瓣榜单与评分，源站标题为「搜索 • 豆瓣」。
+
+## 5.17.11 — 短剧切集：缓存解析结果（源自 #18）
+
+- 新增播放地址解析缓存：预取时写入，切集时直接命中，跳过 2~4 秒的 spider 取链。容量 LRU 200 条、TTL 3 分钟，只缓存成功结果（带 msg 或无可用地址的不缓存，失败可立即重试）。
+- **缓存层次在 `Source.fetch()` 之前**：JianPian / Force / TVBus 等解析器返回的是 `127.0.0.1` 上的会话内地址，若连同地址一起缓存，命中后会播放一个已失效的本地地址。现在每次播放都重新执行取地址，只有耗时的取链被复用；命中后取地址若抛错，则丢弃该条并回退重新解析，不会让播放失败。
+- `Source.get().stop()` 保持在入口处执行：命中缓存也不会遗留上一集的解析器。
+- 贡献者：@Suyohe（#18）。
+
+## 5.17.10 — 修复 MPV 内核在 Android 14+ 上完全无法播放
+
+- **原生库被链接器拒绝**：mpv 的 `.so` 以资产形式随 APK 分发，运行时解压到应用私有目录再 `System.load()`。该目录天然可写，而 Android 14+ 的链接器拒绝从可写位置加载（日志：`Attempt to load writable file: .../app_mpv-libs/arm64-v8a/libc++_shared.so`），MPV 因此从未初始化成功。现在加载前清除写权限；已存在的只读副本在需要升级时先删除再写入。
+- **JNI 类被 R8 裁掉**：`com.fongmi.android.tv.player.iso.IsoSessionManager` 只由 `libplayer.so` 通过 JNI 回调，Java 侧没有调用点，release 构建中被 R8 移除，`mpv_create()` 抛 `NoClassDefFoundError`（媒体会话错误为 `MPV_LOAD_FAILED: ...IsoSessionManager`）。已补 keep 规则。debug 不混淆，所以这个缺陷只在发行版出现。
+- 两者叠加后的现象正是 Issue #17 的「一播放就处于初始暂停状态」：MPV 内核初始化失败，播放从未真正开始。
+- 真机（Android 17 / arm64）验证：修复前原生库加载被拒、类缺失；修复后 MPV 内核正常播放（`state=3`，进度持续推进），EXO 回归正常。内核设置已恢复为 EXO。
+
+## 5.17.9 — 播放中重建页面不再崩溃
+
+- **播放中切换语言 / 字号会崩溃**（真机复现）：这类变更会让播放页就地重建，而 ViewModel 仍保留着上一次的详情与播放地址，重建后 LiveData 立刻把结果回放给新界面——此时播放服务还没重新绑定，`player()` 读到空服务直接 `NullPointerException`，应用闪退。电视端早就有「服务未就绪先暂存、连接后再处理」的逻辑，手机端缺失，现已补齐（`mPendingDetail` / `mPendingPlayer`），两端行为一致。
+- **重建后倍速不再丢失**：`applyHistorySpeed()` 增加服务判空，并在服务连接完成后补应用一次历史倍速——此前它只有「立即应用」一条路径，重建时会踩到空服务。
+- 与 5.17.8 的「配置变更保留播放服务」配套：前者让服务活下来，本次让重建后的界面能安全接上，二者缺一都会中断播放。
+
+## 5.17.8 — 配置变更不再中断播放
+
+- **切换语言（及任何配置变更）不再把播放服务一起关掉**：语言、字号、主题这类变更会让播放页就地重建，而 `onDestroy` 之前被当作「真正退出」处理——在没有任何外部客户端、且本页就是播放所有者时直接 `shutdown()`，于是视频中断。现在区分「重建」与「退出」：重建时不关服务，新实例凭播放键重新认领（`isOwner()` 的既有判定），播放得以延续。
+- 判定抽成纯函数 `PlaybackServiceRetentionPolicy`，附 4 条单测固定行为：真正退出才关、重建不关、仍有外部客户端不关、非所有者不关。
+
+## 5.17.7 — 弹幕：让「用不了」变成看得懂、修得动
+
+- **搜索入口不再被隐藏**：此前没有弹幕搜索接口时，播放器里的搜索图标是**直接隐藏**的，面板只剩一个空列表——看起来就是个摆设，而且没有任何提示告诉你在哪里配置。现在图标始终可见，点它会说明「弹幕不由本应用生成，需要接口提供」，并可直接在弹窗里填写接口地址，填完即可搜索，不必退出去找设置项。
+- **电视端同样可在播放器内完成**：遥控器操作下无需跳到设置页。
+- **自动匹配失败不再静默**：此前 `DanmakuApi.search` 用 `catch (Exception ignored)` 把一切异常吞掉，接口返回错误、返回空、解析失败都表现为「什么都没发生」。现在 HTTP 状态码、空结果、解析失败、网络错误全部写入调试日志（设置 → 调试日志）。
+- 说明：弹幕内容不由应用内生成，需要配置文件的 `danmaku` 字段或手动填写一个按「片名 + 集数」返回 `[{name,url}]` 的搜索接口。部分配置把该字段指向本机爬虫代理（`/proxy?do=danmaku`），能否返回数据取决于所用 `spider.jar` 是否实现了这个动作；日志现在会把这类失败如实记录下来。
+
+## 5.17.6 — 修复部分直播源 mpv 内核播放中断（HLS 分片被误判为播放列表）
+
+- **mpv 内核 HLS 直播分片误判（移植自 webhtv 623b069）**：CCTV5 等动态直播端点把媒体分片放在 `*.m3u8?ts=...` 这类地址上，代理此前仅凭 MIME 类型或 `.m3u8` 后缀判定，会把本是媒体分片的请求当成嵌套播放列表去解析改写，导致直播播放中断。现在以父播放列表声明的角色为准：`#EXTINF` 后的 URI 是媒体分片（保留 Range、可预加载），`#EXT-X-STREAM-INF` 后的 URI 是 variant 播放列表，未分类 URI 仍按 MIME/后缀回退判定，行为不变。预加载缓存也不再把它已拿到的、解析过的媒体分片误当播放列表跳过。
+- 新增 `MpvHlsSegmentContentPolicy.isPlaylist` 角色感知判定，并补 4 条聚焦单测：媒体分片在响应前后均保持媒体身份、字节区间/部分分片保留角色、声明的 variant 无 URL/MIME 提示仍判为播放列表、未分类 URI 保留既有提示。改动适配本地行式播放列表改写器与 `Target` 记录，编译通过，CI 单元测试覆盖。
+
+## 5.17.5 — 修复部分源首页空白与切换语言后首页仍英文
+
+- **JS 源首页空白（Issue #16）**：部分配置（如 qist/tvbox）的 `spider.jar` 中负责注入 `pdfh/pdfa/pd/pdfl` 解析函数的 `Function` 类，是按 FongMi 原版 `com.fongmi.quickjs` 包名编译的，而本 App 的 QuickJS wrapper 包名为 `com.whl.quickjs.wrapper`。两者不一致导致构造器匹配失败且被静默忽略，解析函数从未注入，drpy 引擎在模块加载阶段即因 `pdfh is not defined` 抛 `ReferenceError`，站点整体失效、首页空白（其他 App 的 wrapper 包名与 jar 一致故正常）。新增兼容层同时支持两种包名的 jar，并把 `pdfa/pdfl` 返回的 `Object[]` 转为 `JSArray`（wrapper JNI 不接受裸数组）；构造失败改为记日志，不再静默吞掉。
+- **切换语言后首页仍英文（Issue #15）**：切换语言只重建了界面 Activity，而首页功能按钮（直播/搜索等）与标题（历史/推荐）经 `ResUtil` 读取 Application 上下文，其语言在进程启动时就固定了。电视上从桌面「重启」App 并不会结束进程，所以这些文字一直英文，设置页则因混用两种来源呈「大部分中文」。现在切换语言会同步更新 Application 上下文的 locale，无需强行停止即可生效。
+
 ## 5.17.4 — 投屏覆盖「聚合解析中转」类片源
 
 针对 Issue #13 实测「几乎全军覆没」的复盘：报告者的电视本身支持 HLS（唯一成功的源不开兼容模式也能投），失败集中在手机侧对**聚合解析中转地址**的处理。三处修复，均不引入 FFmpeg：
